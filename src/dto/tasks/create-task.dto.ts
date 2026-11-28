@@ -1,7 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { TaskPriority, TaskStatus } from '@prisma/client';
 import {
-  IsDateString,
   IsEnum,
   IsOptional,
   IsString,
@@ -45,7 +44,6 @@ export class CreateTaskDto {
 
   @ApiPropertyOptional({ example: '2026-12-31' })
   @IsOptional()
-  @IsDateString()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @Matches(/^$|^\d{4}-\d{2}-\d{2}$/)
   dueDate?: string;
 }

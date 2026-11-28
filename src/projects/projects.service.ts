@@ -106,6 +106,12 @@ export class ProjectsService {
     const project = await this.findForCreator(projectId, userId);
     const memberIds = [...new Set([...input.userIds, project.createdById])];
     await this.assertUsersExist(memberIds);
+
+    const removedMemberIds = project.members
+      .map((member) => member.userId)
+      .filter((memberId) => !memberIds.includes(memberId));
+    await this.unassignTasks(projectId, removedMemberIds);
+
     await this.prisma.projectMember.deleteMany({
       where: { projectId, userId: { notIn: memberIds } },
     });
@@ -143,11 +149,26 @@ export class ProjectsService {
       throw new BadRequestException('The project creator cannot be removed.');
     }
 
+    await this.unassignTasks(projectId, [memberId]);
     await this.prisma.projectMember.deleteMany({
       where: { projectId, userId: memberId },
     });
 
     return this.toResponse(await this.findForCreator(projectId, userId));
+  }
+
+  private async unassignTasks(
+    projectId: string,
+    memberIds: string[],
+  ): Promise<void> {
+    if (memberIds.length === 0) {
+      return;
+    }
+
+    await this.prisma.task.updateMany({
+      where: { projectId, assigneeId: { in: memberIds } },
+      data: { assigneeId: null },
+    });
   }
 
   private async findForCreator(

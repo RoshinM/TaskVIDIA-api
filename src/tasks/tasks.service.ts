@@ -107,7 +107,7 @@ export class TasksService {
           nextProject.createdById,
         );
       }
-    } else if (input.assigneeId) {
+    } else if (input.assigneeId && input.assigneeId !== task.assigneeId) {
       await this.assertAssigneeInProject(
         task.projectId,
         input.assigneeId,
