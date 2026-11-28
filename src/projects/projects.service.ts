@@ -8,6 +8,8 @@ import type { CreateProjectDto } from '../dto/projects/create-project.dto.js';
 import type { ProjectMembersDto } from '../dto/projects/project-members.dto.js';
 import type { UpdateProjectDto } from '../dto/projects/update-project.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CACHE_KEYS } from '../redis/cache-keys.js';
+import { RedisService } from '../redis/redis.service.js';
 import type { ProjectResponse } from './types/project.types.js';
 
 type ProjectWithMembers = {
@@ -20,34 +22,46 @@ type ProjectWithMembers = {
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+  ) {}
 
   async findAll(userId: string): Promise<ProjectResponse[]> {
-    const projects = await this.prisma.project.findMany({
-      where: {
-        OR: [{ createdById: userId }, { members: { some: { userId } } }],
-      },
-      include: { members: { select: { userId: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    return projects.map((project) => this.toResponse(project));
+    return this.redis.withCache(CACHE_KEYS.projects.list(userId), () =>
+      this.prisma.project
+        .findMany({
+          where: {
+            OR: [{ createdById: userId }, { members: { some: { userId } } }],
+          },
+          include: { members: { select: { userId: true } } },
+          orderBy: { createdAt: 'desc' },
+        })
+        .then((projects) =>
+          projects.map((project) => this.toResponse(project)),
+        ),
+    );
   }
 
   async findOne(projectId: string, userId: string): Promise<ProjectResponse> {
-    const project = await this.prisma.project.findFirst({
-      where: {
-        id: projectId,
-        OR: [{ createdById: userId }, { members: { some: { userId } } }],
+    return this.redis.withCache(
+      CACHE_KEYS.projects.detail(userId, projectId),
+      async () => {
+        const project = await this.prisma.project.findFirst({
+          where: {
+            id: projectId,
+            OR: [{ createdById: userId }, { members: { some: { userId } } }],
+          },
+          include: { members: { select: { userId: true } } },
+        });
+
+        if (!project) {
+          throw new NotFoundException('Project not found.');
+        }
+
+        return this.toResponse(project);
       },
-      include: { members: { select: { userId: true } } },
-    });
-
-    if (!project) {
-      throw new NotFoundException('Project not found.');
-    }
-
-    return this.toResponse(project);
+    );
   }
 
   async create(
@@ -69,6 +83,7 @@ export class ProjectsService {
       include: { members: { select: { userId: true } } },
     });
 
+    await this.invalidateRelatedCaches();
     return this.toResponse(project);
   }
 
@@ -90,12 +105,14 @@ export class ProjectsService {
       include: { members: { select: { userId: true } } },
     });
 
+    await this.invalidateRelatedCaches();
     return this.toResponse(project);
   }
 
   async remove(projectId: string, userId: string): Promise<void> {
     await this.findForCreator(projectId, userId);
     await this.prisma.project.delete({ where: { id: projectId } });
+    await this.invalidateRelatedCaches();
   }
 
   async setMembers(
@@ -119,6 +136,7 @@ export class ProjectsService {
       data: memberIds.map((memberId) => ({ projectId, userId: memberId })),
       skipDuplicates: true,
     });
+    await this.invalidateRelatedCaches();
 
     return this.toResponse(await this.findForCreator(projectId, userId));
   }
@@ -134,6 +152,7 @@ export class ProjectsService {
       data: input.userIds.map((memberId) => ({ projectId, userId: memberId })),
       skipDuplicates: true,
     });
+    await this.invalidateRelatedCaches();
 
     return this.toResponse(await this.findForCreator(projectId, userId));
   }
@@ -153,6 +172,7 @@ export class ProjectsService {
     await this.prisma.projectMember.deleteMany({
       where: { projectId, userId: memberId },
     });
+    await this.invalidateRelatedCaches();
 
     return this.toResponse(await this.findForCreator(projectId, userId));
   }
@@ -207,6 +227,11 @@ export class ProjectsService {
     if (count !== uniqueIds.length) {
       throw new BadRequestException('One or more users do not exist.');
     }
+  }
+
+  private async invalidateRelatedCaches(): Promise<void> {
+    await this.redis.invalidate(CACHE_KEYS.projects.all);
+    await this.redis.invalidate(CACHE_KEYS.tasks.all);
   }
 
   private toResponse(project: ProjectWithMembers): ProjectResponse {

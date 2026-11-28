@@ -1,9 +1,7 @@
-const REQUIRED_ENV_VARS = ['DATABASE_URL', 'JWT_SECRET'] as const;
+const REQUIRED_ENV_VARS = ['DATABASE_URL', 'JWT_SECRET', 'REDIS_URL'] as const;
 
 export function validateEnv() {
-  const missing = REQUIRED_ENV_VARS.filter(
-    (key) => !process.env[key]?.trim(),
-  );
+  const missing = REQUIRED_ENV_VARS.filter((key) => !process.env[key]?.trim());
 
   if (missing.length > 0) {
     throw new Error(

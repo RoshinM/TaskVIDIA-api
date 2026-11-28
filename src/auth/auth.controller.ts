@@ -5,6 +5,7 @@ import {
   HttpCode,
   Post,
   Req,
+  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -13,6 +14,8 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { RateLimit } from '../common/decorators/rate-limit.decorator.js';
+import { RedisRateLimitGuard } from '../common/guards/redis-rate-limit.guard.js';
 import type { Request } from 'express';
 import { LoginDto } from '../dto/auth/login.dto.js';
 import { RegisterDto } from '../dto/auth/register.dto.js';
@@ -34,6 +37,8 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('register')
+  @UseGuards(RedisRateLimitGuard)
+  @RateLimit({ prefix: 'rl:register', limit: 5, windowSeconds: 600 })
   @Public()
   @ApiOperation({ summary: 'Register a new user' })
   @ApiBody({ type: RegisterDto })
@@ -49,6 +54,13 @@ export class AuthController {
   }
 
   @Post('login')
+  @UseGuards(RedisRateLimitGuard)
+  @RateLimit({
+    prefix: 'rl:login',
+    limit: 5,
+    windowSeconds: 60,
+    includeEmail: true,
+  })
   @HttpCode(200)
   @Public()
   @ApiOperation({ summary: 'Log in with email and password' })

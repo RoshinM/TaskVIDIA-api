@@ -9,6 +9,8 @@ import { CreateTaskDto } from '../dto/tasks/create-task.dto.js';
 import { TaskQueryDto } from '../dto/tasks/task-query.dto.js';
 import { UpdateTaskDto } from '../dto/tasks/update-task.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CACHE_KEYS } from '../redis/cache-keys.js';
+import { RedisService } from '../redis/redis.service.js';
 import type {
   TaskListResult,
   TaskRecord,
@@ -17,48 +19,62 @@ import type {
 
 @Injectable()
 export class TasksService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+  ) {}
 
   async findAll(query: TaskQueryDto, userId: string): Promise<TaskListResult> {
-    const search = query.search?.trim();
-    const where: Prisma.TaskWhereInput = {
-      project: {
-        OR: [{ createdById: userId }, { members: { some: { userId } } }],
+    return this.redis.withCache(
+      CACHE_KEYS.tasks.list(userId, query),
+      async () => {
+        const search = query.search?.trim();
+        const where: Prisma.TaskWhereInput = {
+          project: {
+            OR: [{ createdById: userId }, { members: { some: { userId } } }],
+          },
+          ...(query.projectId ? { projectId: query.projectId } : {}),
+          ...(query.assigneeId ? { assigneeId: query.assigneeId } : {}),
+          ...(query.status ? { status: query.status } : {}),
+          ...(query.priority ? { priority: query.priority } : {}),
+          ...(search
+            ? {
+                title: { contains: search, mode: Prisma.QueryMode.insensitive },
+              }
+            : {}),
+        };
+
+        const total = await this.prisma.task.count({ where });
+        const paginated = query.page !== undefined || query.limit !== undefined;
+        const page = query.page ?? 1;
+        const limit = paginated ? (query.limit ?? 10) : total;
+        const tasks = await this.prisma.task.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          ...(paginated ? { skip: (page - 1) * limit, take: limit } : {}),
+        });
+
+        return {
+          tasks: tasks.map((task) => this.toResponse(task)),
+          total,
+          page,
+          limit,
+          totalPages: paginated
+            ? Math.ceil(total / (limit || 1))
+            : total > 0
+              ? 1
+              : 0,
+        };
       },
-      ...(query.projectId ? { projectId: query.projectId } : {}),
-      ...(query.assigneeId ? { assigneeId: query.assigneeId } : {}),
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.priority ? { priority: query.priority } : {}),
-      ...(search
-        ? { title: { contains: search, mode: Prisma.QueryMode.insensitive } }
-        : {}),
-    };
-
-    const total = await this.prisma.task.count({ where });
-    const paginated = query.page !== undefined || query.limit !== undefined;
-    const page = query.page ?? 1;
-    const limit = paginated ? (query.limit ?? 10) : total;
-    const tasks = await this.prisma.task.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      ...(paginated ? { skip: (page - 1) * limit, take: limit } : {}),
-    });
-
-    return {
-      tasks: tasks.map((task) => this.toResponse(task)),
-      total,
-      page,
-      limit,
-      totalPages: paginated
-        ? Math.ceil(total / (limit || 1))
-        : total > 0
-          ? 1
-          : 0,
-    };
+    );
   }
 
   async findOne(taskId: string, userId: string): Promise<TaskResponse> {
-    return this.toResponse(await this.findAccessibleTask(taskId, userId));
+    return this.redis.withCache(CACHE_KEYS.tasks.detail(userId, taskId), () =>
+      this.findAccessibleTask(taskId, userId).then((task) =>
+        this.toResponse(task),
+      ),
+    );
   }
 
   async create(input: CreateTaskDto, userId: string): Promise<TaskResponse> {
@@ -82,6 +98,7 @@ export class TasksService {
       },
     });
 
+    await this.redis.invalidate(CACHE_KEYS.tasks.all);
     return this.toResponse(task);
   }
 
@@ -127,13 +144,16 @@ export class TasksService {
         ...(input.assigneeId !== undefined
           ? { assigneeId: input.assigneeId }
           : {}),
-        ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+        ...(input.projectId !== undefined
+          ? { projectId: input.projectId }
+          : {}),
         ...(input.dueDate !== undefined
           ? { dueDate: input.dueDate ? this.parseDueDate(input.dueDate) : null }
           : {}),
       },
     });
 
+    await this.redis.invalidate(CACHE_KEYS.tasks.all);
     return this.toResponse(updated);
   }
 
@@ -141,6 +161,7 @@ export class TasksService {
     const task = await this.findAccessibleTask(taskId, userId);
     this.assertCanModify(task, userId);
     await this.prisma.task.delete({ where: { id: taskId } });
+    await this.redis.invalidate(CACHE_KEYS.tasks.all);
   }
 
   private async findAccessibleTask(
@@ -216,9 +237,7 @@ export class TasksService {
     return new Date(`${value}T00:00:00.000Z`);
   }
 
-  private toResponse(
-    task: Omit<TaskRecord, 'project'>,
-  ): TaskResponse {
+  private toResponse(task: Omit<TaskRecord, 'project'>): TaskResponse {
     return {
       id: task.id,
       title: task.title,

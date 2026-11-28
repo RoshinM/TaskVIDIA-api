@@ -9,6 +9,8 @@ import * as bcrypt from 'bcrypt';
 import type { LoginDto } from '../dto/auth/login.dto.js';
 import type { RegisterDto } from '../dto/auth/register.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CACHE_KEYS } from '../redis/cache-keys.js';
+import { RedisService } from '../redis/redis.service.js';
 import type { AuthResult, JwtPayload, User } from './types/auth.types.js';
 
 const BCRYPT_ROUNDS = 12;
@@ -18,6 +20,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    private readonly redis: RedisService,
   ) {}
 
   async register(input: RegisterDto): Promise<AuthResult> {
@@ -47,13 +50,16 @@ export class AuthService {
         },
       });
 
+      await this.redis.invalidate(CACHE_KEYS.users.all);
       return this.buildAuthResult(user);
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        throw new ConflictException('An account with this email already exists.');
+        throw new ConflictException(
+          'An account with this email already exists.',
+        );
       }
 
       throw error;
